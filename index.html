@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Simulating an 8-servo bipedal duck robot in NVIDIA Isaac Sim, then using reinforcement learning and a GPU-parallel gait search to make it walk 7.5x faster.">
+<title>Making a Robot Duck Walk 7.5x Faster</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a single 68ch reading column, like a lab notebook; figures and tables may widen to 860px. */
+:root {
+  --bg: #f6f7f8;
+  --surface: #ffffff;
+  --fg: #16191d;
+  --muted: #5b646e;
+  --rule: #dde1e5;
+  --accent: #2c5bc9;
+  --accent-soft: #e5ecfa;
+  --before: #b9c1ca;
+  --bad: #b3412f;
+  --good: #2e7d4f;
+  --warm: #c27a1e;
+  --font-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111418; --surface: #181c21; --fg: #e5e8eb; --muted: #9aa3ad; --rule: #2a3037;
+    --accent: #85a6ff; --accent-soft: #1c2740; --before: #4a535d; --bad: #ec7d69; --good: #6fc394; --warm: #e0a450;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111418; --surface: #181c21; --fg: #e5e8eb; --muted: #9aa3ad; --rule: #2a3037;
+  --accent: #85a6ff; --accent-soft: #1c2740; --before: #4a535d; --bad: #ec7d69; --good: #6fc394; --warm: #e0a450;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 18px;
+  line-height: 1.65;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 64px;
+}
+main { max-width: 860px; margin: 0 auto; }
+.col { max-width: 68ch; margin: 0 auto; }
+
+header.masthead {
+  max-width: 68ch; margin: 0 auto; padding-block: 56px 28px;
+  border-bottom: 1px solid var(--rule);
+}
+.kicker {
+  font-family: var(--font-mono); font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--accent); margin: 0 0 14px;
+}
+h1 {
+  font-family: var(--font-display); font-weight: 700; font-size: clamp(32px, 6vw, 46px);
+  line-height: 1.08; letter-spacing: -0.015em; margin: 0 0 16px; text-wrap: balance;
+}
+.dek { font-size: 20px; color: var(--muted); margin: 0 0 20px; text-wrap: pretty; }
+.byline { font-family: var(--font-mono); font-size: 13px; color: var(--muted); margin: 0; }
+
+h2 {
+  font-family: var(--font-display); font-weight: 600; font-size: 26px; line-height: 1.2;
+  letter-spacing: -0.01em; margin: 56px 0 12px; text-wrap: balance;
+}
+h3 { font-family: var(--font-display); font-weight: 600; font-size: 19px; margin: 32px 0 6px; }
+p { margin: 0 0 18px; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, video:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+strong { font-weight: 600; }
+ul, ol { padding-left: 1.3em; margin: 0 0 18px; }
+li { margin-bottom: 6px; }
+code { font-family: var(--font-mono); font-size: 0.85em; background: var(--surface); border: 1px solid var(--rule); border-radius: 3px; padding: 0 4px; }
+pre {
+  font-family: var(--font-mono); font-size: 13px; line-height: 1.55; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 16px 18px; overflow-x: auto; margin: 24px 0 28px;
+}
+pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+pre .c { color: var(--muted); }
+
+.tldr {
+  max-width: 68ch; margin: 32px auto 0; padding: 20px 24px;
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 6px;
+}
+.tldr .label {
+  font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--muted); margin: 0 0 8px;
+}
+.tldr ul { margin: 0; }
+.tldr li:last-child { margin-bottom: 0; }
+
+/* Video and image figures */
+figure { margin: 28px 0 30px; }
+figure.clip video {
+  display: block; width: 100%; max-width: 100%; aspect-ratio: 16 / 9; height: auto;
+  background: #000; border-radius: 4px;
+}
+figure.img img { display: block; width: 100%; height: auto; border-radius: 4px; background: var(--surface); border: 1px solid var(--rule); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.pair > figure { margin: 0; min-width: 0; }
+.pair-wrap { margin: 28px 0 30px; }
+@media (max-width: 720px) { .pair { grid-template-columns: 1fr; } }
+figcaption { font-size: 15px; color: var(--muted); margin-top: 8px; line-height: 1.5; }
+.spec {
+  display: block; font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.02em;
+  color: var(--fg); margin-bottom: 2px;
+}
+.spec .ok { color: var(--good); }
+.spec .no { color: var(--bad); }
+.wide { max-width: 860px; margin-left: auto; margin-right: auto; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; margin: 24px 0 28px; }
+table {
+  border-collapse: collapse; width: 100%; font-size: 15px; min-width: 520px;
+  font-variant-numeric: tabular-nums;
+}
+th, td { text-align: left; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th {
+  font-family: var(--font-mono); font-weight: 500; font-size: 12px; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--muted);
+}
+td.num, th.num { text-align: right; padding-right: 0; padding-left: 12px; }
+td.model { font-family: var(--font-display); font-weight: 600; }
+td.mono { font-family: var(--font-mono); font-size: 13px; }
+.down { color: var(--bad); font-weight: 600; }
+.up { color: var(--good); font-weight: 600; }
+
+/* Charts */
+.chart { padding: 4px 0 0; }
+.chart svg { display: block; width: 100%; height: auto; }
+.chart .t-label { font-family: var(--font-display); font-weight: 600; font-size: 16px; fill: var(--fg); }
+.chart .t-tick { font-family: var(--font-mono); font-size: 11px; fill: var(--muted); }
+.chart .t-val { font-family: var(--font-mono); font-size: 12px; fill: var(--fg); }
+.chart .t-val-muted { font-family: var(--font-mono); font-size: 12px; fill: var(--muted); }
+.chart .t-note { font-family: var(--font-mono); font-size: 11px; fill: var(--muted); }
+.chart .grid { stroke: var(--rule); stroke-width: 1; }
+.chart .axis { stroke: var(--muted); stroke-width: 1; }
+.chart .ref { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 4; }
+.chart .b-before { fill: var(--before); }
+.chart .b-after { fill: var(--accent); }
+.chart .line { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
+.chart .band { stroke: none; opacity: 0.16; }
+.chart .c-rand.line { stroke: var(--muted); } .chart .c-rand.band { fill: var(--muted); } .chart .c-rand-t { fill: var(--muted); }
+.chart .c-hill.line { stroke: var(--warm); } .chart .c-hill.band { fill: var(--warm); } .chart .c-hill-t { fill: var(--warm); }
+.chart .c-ga.line { stroke: var(--accent); } .chart .c-ga.band { fill: var(--accent); } .chart .c-ga-t { fill: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 20px; font-family: var(--font-mono); font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.sw { width: 12px; height: 12px; border-radius: 2px; display: inline-block; }
+.sw.rand { background: var(--muted); }
+.sw.hill { background: var(--warm); }
+.sw.ga { background: var(--accent); }
+
+blockquote {
+  margin: 24px 0; padding: 2px 0 2px 18px; border-left: 3px solid var(--accent);
+  font-size: 19px;
+}
+blockquote p { margin: 0; }
+
+.foot { max-width: 68ch; margin: 64px auto 0; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 15px; color: var(--muted); }
+
+@media (max-width: 520px) {
+  body { font-size: 17px; }
+  header.masthead { padding-block: 36px 22px; }
+  h2 { font-size: 23px; margin-top: 44px; }
+}
+</style>
+
+<style>html{color-scheme:light dark}body{margin:0}img,video{max-width:100%}</style>
+</head>
+<body>
+<main>
+  <header class="masthead">
+    <p class="kicker">Isaac Sim · PhysX · gait optimization</p>
+    <h1>Making a robot duck walk 7.5x faster in simulation</h1>
+    <p class="dek">An 8-servo bipedal duck, modelled in NVIDIA Isaac Sim, sped up first with reinforcement learning and then with a gait search that tried 19,200 gaits in 6 minutes.</p>
+    <p class="byline">Toby · December 2026</p>
+  </header>
+
+  <div class="col">
+    <h2>Context</h2>
+    <p>Waddles is a bipedal duck robot my teammate Yicheng Ying and I built for MECE 4611 Robotics Studio at Columbia. It has 8 hobby servos, a Raspberry Pi and a 3D-printed body, and its hand-written gait (<code>walk.py</code>) shuffles forward at about 4 cm per second.</p>
+    <p>Tuning a gait on the real robot is slow, and every fall risks breaking something. So I built a simulation of Waddles first, made sure it behaved like the real thing, and then let the computer search for faster gaits than I could tune by hand.</p>
+  </div>
+
+  <section class="tldr">
+    <p class="label">TL;DR</p>
+    <ul>
+      <li>I modelled Waddles in Isaac Sim with real masses, the measured sole shape and the servos' speed and torque limits, and checked the model against the real gait before learning anything.</li>
+      <li>A PhysX default made the working gait walk <strong>backwards</strong>. Fixing one contact setting fixed it.</li>
+      <li>A residual RL policy on top of <code>walk.py</code> took the robot from <strong>0.041 to 0.123 m/s</strong> with no falls.</li>
+      <li>Searching the gait's 10 parameters directly, 320 robots at a time, found a <strong>0.309 m/s</strong> gait: 7.5x the original. The genetic algorithm beat hill climbing and random search over 5 seeds each.</li>
+      <li>The fast gait is fragile: most robots fall on slopes, rough ground and in side wind, where the slower RL policy never did.</li>
+    </ul>
+  </section>
+
+  <figure class="clip wide">
+    <video src="media/fastest_side.mp4" autoplay muted loop playsinline controls preload="metadata" aria-label="The fastest optimized gait walking on flat ground, side view"></video>
+    <figcaption><span class="spec">Optimized gait · flat floor · 0.309 m/s · <span class="ok">0 of 16 fell</span> · 1×</span>The fastest gait the search found. The camera follows one of 16 robots simulated side by side.</figcaption>
+  </figure>
+
+  <div class="col">
+    <h2>The robot</h2>
+    <p>Each leg has four Hiwonder HTD-35H bus servos: hip roll, hip pitch, knee and ankle. A Raspberry Pi 4 sends them positions at 50 Hz. There is no IMU yet, so anything I run on it is blind: it only knows the time in the gait cycle and what it last commanded.</p>
+  </div>
+
+  <div class="pair-wrap wide">
+    <div class="pair">
+      <figure class="img">
+        <img src="media/physical.jpg" alt="The physical Waddles robot with its yellow duck shell" loading="lazy">
+        <figcaption><span class="spec">Physical robot</span>Printed in PLA, with the duck shell on.</figcaption>
+      </figure>
+      <figure class="img">
+        <img src="media/cad.png" alt="CAD model of Waddles showing the legs and servos" loading="lazy">
+        <figcaption><span class="spec">CAD model</span>The same joint layout I used for the simulation.</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <div class="col">
+    <h2>Building the simulation</h2>
+    <p>I went from the CAD meshes to a URDF with a script that writes every link's mass, centre of mass and full inertia tensor, the collision shapes and the joint limits. Isaac Sim imports the URDF, and PhysX can simulate up to 4,096 copies of the robot at once on my RTX 4070 SUPER.</p>
+  </div>
+
+  <div class="table-wrap wide">
+    <table>
+      <thead>
+        <tr><th>Link</th><th class="num">Mass (g)</th><th>What it carries</th></tr>
+      </thead>
+      <tbody>
+        <tr><td class="model">Torso</td><td class="num">746.7</td><td>Shell, chassis, battery, Pi, hip roll servos</td></tr>
+        <tr><td class="model">Yoke (each leg)</td><td class="num">88.5</td><td>Hip pitch servo</td></tr>
+        <tr><td class="model">Thigh (each leg)</td><td class="num">85.7</td><td>65 mm, hip to knee, knee servo</td></tr>
+        <tr><td class="model">Shin (each leg)</td><td class="num">85.1</td><td>60 mm, knee to ankle, ankle servo</td></tr>
+        <tr><td class="model">Foot (each leg)</td><td class="num">57.3</td><td>Bracket and sole</td></tr>
+        <tr><td class="model">Whole robot</td><td class="num">1,379.9</td><td>From printed-part volumes plus servo and battery weights</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="col">
+    <p>The servos matter more than anything else. I modelled them as stiff position controllers (12 N m/rad, damping 0.35) capped at 3 N m, and limited how fast the commanded angle can move to 245 °/s: the datasheet's 0.18 s per 60° at 11.1 V, derated 30% for load. A random delay of 0 or 1 control step stands in for the serial bus.</p>
+
+    <h3>Model the feet you really have</h3>
+    <p>My first model used a box for each foot. It was 93.4 cm², and it gave the heel about 80 mm of side support that the real duck foot does not have, so the robot looked more stable in simulation than it is. I replaced it with a convex hull of the real sole outline: 65.7 cm², 6.5 mm thick.</p>
+  </div>
+
+  <figure class="img wide">
+    <img src="media/foot_shape.png" alt="Top view of the sole collision shape compared with the original box foot" loading="lazy">
+    <figcaption>The measured sole outline against the first box model (red dashed).</figcaption>
+  </figure>
+
+  <div class="col">
+    <h3>Check the model before learning anything</h3>
+    <p>Before training, I checked that the plain <code>walk.py</code> gait worked in simulation. <code>walk.py</code> moves each ankle along a planned path (a cosine swing forward, a straight slide back in stance) and inverse kinematics turns that into 8 servo angles every 20 ms. Forward kinematics from the simulated joint angles matched the foot positions PhysX reported to within 0.32 µm, so the geometry was right.</p>
+    <p>The gait still walked backwards. The cause was a PhysX default: a 40 mm contact offset, which made the 8 mm-high swing foot catch the floor and drag. Setting it to 0.5 mm fixed it, and the gait then walked forward at 0.041 m/s in Isaac Sim and 0.045 m/s in MuJoCo as a cross-check.</p>
+    <p>A simpler joint-space sine gait walked backwards for a different reason: its stance foot moves on an arc instead of a straight line, so it scuffs. Planning the foot path in Cartesian space and using IK is what makes <code>walk.py</code> work.</p>
+  </div>
+
+  <div class="pair-wrap wide">
+    <div class="pair">
+      <figure class="clip">
+        <video src="media/walkpy.mp4" autoplay muted loop playsinline controls preload="metadata" aria-label="The original walk.py gait walking slowly forward"></video>
+        <figcaption><span class="spec">walk.py · open loop · 0.041 m/s · <span class="ok">forward</span></span>The starting point: foot path plus IK.</figcaption>
+      </figure>
+      <figure class="clip">
+        <video src="media/sine_backwards.mp4" autoplay muted loop playsinline controls preload="metadata" aria-label="A joint-space sine gait slipping slowly backwards"></video>
+        <figcaption><span class="spec">Joint-space sine gait · -0.014 m/s · <span class="no">backwards</span></span>Same rhythm, but the stance foot scuffs.</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <div class="col">
+    <h2>First speed-up: residual reinforcement learning</h2>
+    <p>Learning to walk from scratch is hard and the result often looks nothing like a gait you could trust on hardware. Instead I trained a small policy with PPO that adds a correction of at most ±0.15 rad to each of <code>walk.py</code>'s 8 joint targets.</p>
+    <ul>
+      <li><strong>Inputs:</strong> a gait clock (4 values), how far into the start-up ramp it is (1) and its own last action (8). No IMU.</li>
+      <li><strong>Network:</strong> a 64 x 64 MLP, exported as plain NumPy weights so it runs on the Pi without PyTorch.</li>
+      <li><strong>Randomization:</strong> floor friction, torso mass (-100 to +150 g), servo gains and random pushes, so it cannot rely on one exact model.</li>
+      <li><strong>Training:</strong> two runs with a rising speed target, about 45 minutes in total on one GPU.</li>
+    </ul>
+    <p>The trained policy walks at <strong>0.123 m/s</strong>, three times <code>walk.py</code>, and none of 16 robots fell. It also kept walking on ice, in wind and over 4 to 8 mm blocks it never trained on.</p>
+  </div>
+
+  <figure class="clip wide">
+    <video src="media/rl_policy.mp4" autoplay muted loop playsinline controls preload="metadata" aria-label="The residual RL policy walking at 0.123 metres per second"></video>
+    <figcaption><span class="spec">Residual PPO policy · flat floor · 0.123 m/s · <span class="ok">0 of 16 fell</span> · 1×</span>Same stride shape as walk.py, with learned corrections on top.</figcaption>
+  </figure>
+
+  <div class="col">
+    <h2>Second speed-up: searching the gait directly</h2>
+    <p>The RL policy can only nudge <code>walk.py</code>. The bigger question was whether <code>walk.py</code>'s own numbers were any good. Its gait comes down to 10 parameters, so I searched those directly. Every candidate is still a foot path through IK, which means any result can run on the real robot unchanged.</p>
+  </div>
+
+  <div class="table-wrap wide">
+    <table>
+      <thead>
+        <tr><th>Parameter</th><th>Meaning</th><th>Range searched</th><th class="num">walk.py</th><th class="num">Best found</th></tr>
+      </thead>
+      <tbody>
+        <tr><td class="mono">period</td><td>gait cycle time</td><td>0.45 to 1.2 s</td><td class="num">0.757</td><td class="num up">0.45</td></tr>
+        <tr><td class="mono">stride</td><td>foot travel per step</td><td>20 to 100 mm</td><td class="num">60</td><td class="num up">77.2</td></tr>
+        <tr><td class="mono">lift</td><td>swing foot height</td><td>2 to 25 mm</td><td class="num">8.1</td><td class="num">15.4</td></tr>
+        <tr><td class="mono">height</td><td>hip to ankle in stance</td><td>95 to 118 mm</td><td class="num">106.1</td><td class="num">102.2</td></tr>
+        <tr><td class="mono">duty</td><td>fraction of cycle in stance</td><td>0.40 to 0.70</td><td class="num">0.528</td><td class="num">0.477</td></tr>
+        <tr><td class="mono">x0</td><td>foot offset fore/aft</td><td>-30 to 10 mm</td><td class="num">-13</td><td class="num">-20.0</td></tr>
+        <tr><td class="mono">foot_pitch</td><td>sole angle</td><td>-10 to 10°</td><td class="num">1.7</td><td class="num">-3.56</td></tr>
+        <tr><td class="mono">width</td><td>foot offset sideways</td><td>0 to 20 mm</td><td class="num">10</td><td class="num">14.5</td></tr>
+        <tr><td class="mono">sway</td><td>side-to-side body sway</td><td>0 to 15 mm</td><td class="num">0</td><td class="num">6.08</td></tr>
+        <tr><td class="mono">sway_phase</td><td>sway timing</td><td>0 to 1 cycle</td><td class="num">0</td><td class="num">0.893</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="col">
+    <p><strong>Score:</strong> the forward speed of the robot's centre of mass from 2.5 s to 8 s, starting from standing still. A robot that falls scores -0.1 m/s, so a fast fall is never rewarded.</p>
+    <p><strong>320 gaits at once:</strong> I replaced the gait function so each simulated robot reads its own row of parameters from a tensor. That let 4 methods x 5 seeds x 16 candidates run in the same physics step. 60 rounds gave 19,200 gait trials in about 6 minutes.</p>
+  </div>
+
+  <pre><code><span class="c"># every robot gets its own gait; IK runs for all of them at once</span>
+G = dict(GAIT, **to_params(xn))          <span class="c"># each parameter is an (N,) tensor</span>
+
+def ref(t, s):
+    q = gait_pose(t, s, G)               <span class="c"># (N, 8) joint targets</span>
+    return torch.where(locked, stance, q) <span class="c"># optional: freeze one servo to simulate damage</span>
+
+u._ref = ref
+for k in range(steps):
+    _, _, fell_now, _, _ = env.step(zero_residual)
+    fell |= fell_now
+speed = torch.where(fell, -0.1, (y_end - y_start) / duration)</code></pre>
+
+  <div class="col">
+    <p>I compared three search methods, each run 5 times with different seeds:</p>
+    <ul>
+      <li><strong>Random search:</strong> 16 random gaits per round, keep the best so far.</li>
+      <li><strong>Hill climber:</strong> keep the best gait, try 15 random tweaks of it, and re-test the current best every round so a lucky score cannot stick.</li>
+      <li><strong>Genetic algorithm:</strong> 16 gaits per generation, the best 2 survive, the rest are bred by tournament selection, mixing parameters from two parents and mutating 30% of them.</li>
+    </ul>
+  </div>
+
+  <figure class="wide">
+    <div class="chart">
+      <div class="legend">
+        <span><i class="sw rand"></i>Random search</span>
+        <span><i class="sw hill"></i>Hill climber</span>
+        <span><i class="sw ga"></i>Genetic algorithm</span>
+      </div>
+      <svg viewBox="0 0 660 270" role="img" aria-label="Best speed found against gaits tried, mean of 5 runs with a band of plus or minus one standard deviation. After 960 gaits: genetic algorithm 0.319 m/s, hill climber 0.276, random search 0.219. walk.py is 0.041.">
+<line class="grid" x1="110" y1="166.0" x2="600" y2="166.0"/>
+<text class="t-tick" x="102" y="170.0" text-anchor="end">0.1</text>
+<line class="grid" x1="110" y1="106.0" x2="600" y2="106.0"/>
+<text class="t-tick" x="102" y="110.0" text-anchor="end">0.2</text>
+<line class="grid" x1="110" y1="46.0" x2="600" y2="46.0"/>
+<text class="t-tick" x="102" y="50.0" text-anchor="end">0.3</text>
+<text class="t-tick" x="102" y="230" text-anchor="end">0</text>
+<line class="axis" x1="110" y1="226" x2="600" y2="226"/>
+<text class="t-tick" x="110.0" y="244" text-anchor="middle">0</text>
+<text class="t-tick" x="232.5" y="244" text-anchor="middle">240</text>
+<text class="t-tick" x="355.0" y="244" text-anchor="middle">480</text>
+<text class="t-tick" x="477.5" y="244" text-anchor="middle">720</text>
+<text class="t-tick" x="600.0" y="244" text-anchor="middle">960</text>
+<text class="t-note" x="600" y="262" text-anchor="end">gaits tried per run</text>
+<text class="t-note" x="102" y="12" text-anchor="end">m/s</text>
+<line class="ref" x1="110" y1="201.4" x2="600" y2="201.4"/>
+<text class="t-note" x="600" y="195.4" text-anchor="end">walk.py, 0.041</text>
+<polygon class="c-rand band" points="118.2,101.7 126.3,101.8 134.5,100.1 142.7,99.9 150.8,99.8 159.0,99.8 167.2,99.8 175.3,91.7 183.5,91.7 191.7,91.7 199.8,91.7 208.0,91.7 216.2,91.7 224.3,91.7 232.5,91.7 240.7,91.7 248.8,91.7 257.0,91.9 265.2,91.9 273.3,91.9 281.5,91.9 289.7,92.2 297.8,92.2 306.0,92.2 314.2,92.2 322.3,92.2 330.5,92.3 338.7,92.3 346.8,92.3 355.0,89.7 363.2,89.7 371.3,89.7 379.5,89.7 387.7,89.7 395.8,89.7 404.0,89.7 412.2,89.7 420.3,89.7 428.5,89.7 436.7,89.7 444.8,89.7 453.0,89.7 461.2,89.7 469.3,89.7 477.5,89.7 485.7,89.7 493.8,89.7 502.0,89.7 510.2,89.7 518.3,89.7 526.5,83.2 534.7,81.6 542.8,81.6 551.0,81.6 559.2,75.0 567.3,75.0 575.5,75.0 583.7,75.0 591.8,75.0 600.0,77.1 600.0,111.6 591.8,118.1 583.7,118.1 575.5,118.1 567.3,118.1 559.2,118.1 551.0,121.8 542.8,121.8 534.7,121.8 526.5,123.0 518.3,125.1 510.2,125.1 502.0,125.1 493.8,125.1 485.7,125.1 477.5,125.1 469.3,125.1 461.2,125.1 453.0,125.1 444.8,125.1 436.7,125.1 428.5,125.1 420.3,125.1 412.2,125.1 404.0,125.1 395.8,125.1 387.7,125.1 379.5,125.1 371.3,125.1 363.2,125.1 355.0,125.1 346.8,135.5 338.7,135.5 330.5,135.5 322.3,136.9 314.2,136.9 306.0,136.9 297.8,136.9 289.7,136.9 281.5,139.5 273.3,139.5 265.2,139.5 257.0,139.5 248.8,143.7 240.7,143.7 232.5,143.7 224.3,143.7 216.2,143.7 208.0,143.7 199.8,143.7 191.7,143.7 183.5,143.7 175.3,143.7 167.2,155.1 159.0,155.1 150.8,155.1 142.7,162.3 134.5,180.5 126.3,183.5 118.2,184.7"/>
+<polyline class="c-rand line" points="118.2,143.2 126.3,142.7 134.5,140.3 142.7,131.1 150.8,127.4 159.0,127.4 167.2,127.4 175.3,117.7 183.5,117.7 191.7,117.7 199.8,117.7 208.0,117.7 216.2,117.7 224.3,117.7 232.5,117.7 240.7,117.7 248.8,117.7 257.0,115.7 265.2,115.7 273.3,115.7 281.5,115.7 289.7,114.6 297.8,114.6 306.0,114.6 314.2,114.6 322.3,114.6 330.5,113.9 338.7,113.9 346.8,113.9 355.0,107.4 363.2,107.4 371.3,107.4 379.5,107.4 387.7,107.4 395.8,107.4 404.0,107.4 412.2,107.4 420.3,107.4 428.5,107.4 436.7,107.4 444.8,107.4 453.0,107.4 461.2,107.4 469.3,107.4 477.5,107.4 485.7,107.4 493.8,107.4 502.0,107.4 510.2,107.4 518.3,107.4 526.5,103.1 534.7,101.7 542.8,101.7 551.0,101.7 559.2,96.6 567.3,96.6 575.5,96.6 583.7,96.6 591.8,96.6 600.0,94.3"/>
+<text class="t-val c-rand-t" x="608" y="98.3">0.219</text>
+<polygon class="c-hill band" points="118.2,106.4 126.3,93.6 134.5,84.0 142.7,68.8 150.8,58.2 159.0,50.9 167.2,50.6 175.3,49.7 183.5,44.3 191.7,39.2 199.8,35.7 208.0,31.6 216.2,31.6 224.3,29.0 232.5,29.0 240.7,29.0 248.8,29.0 257.0,22.5 265.2,20.2 273.3,19.7 281.5,19.7 289.7,19.7 297.8,18.8 306.0,18.8 314.2,18.8 322.3,18.8 330.5,18.4 338.7,18.4 346.8,18.4 355.0,18.4 363.2,16.0 371.3,16.0 379.5,16.0 387.7,16.0 395.8,16.0 404.0,16.0 412.2,16.0 420.3,16.0 428.5,16.0 436.7,16.0 444.8,16.0 453.0,16.0 461.2,16.0 469.3,16.0 477.5,16.0 485.7,16.0 493.8,16.0 502.0,16.0 510.2,16.0 518.3,16.0 526.5,16.0 534.7,16.0 542.8,16.0 551.0,16.0 559.2,16.0 567.3,16.0 575.5,16.0 583.7,16.0 591.8,16.0 600.0,16.0 600.0,111.7 591.8,111.7 583.7,111.8 575.5,111.8 567.3,111.8 559.2,111.8 551.0,112.1 542.8,112.1 534.7,112.1 526.5,112.1 518.3,112.1 510.2,112.1 502.0,112.1 493.8,112.1 485.7,112.2 477.5,112.6 469.3,112.6 461.2,112.6 453.0,112.6 444.8,112.6 436.7,112.6 428.5,112.6 420.3,112.6 412.2,112.8 404.0,113.3 395.8,113.3 387.7,113.6 379.5,113.6 371.3,113.6 363.2,113.6 355.0,114.5 346.8,114.5 338.7,114.5 330.5,114.5 322.3,114.6 314.2,114.6 306.0,114.6 297.8,114.7 289.7,115.1 281.5,115.2 273.3,115.2 265.2,115.4 257.0,116.2 248.8,118.7 240.7,118.7 232.5,118.7 224.3,118.7 216.2,119.2 208.0,119.3 199.8,120.8 191.7,122.2 183.5,125.5 175.3,129.5 167.2,130.6 159.0,131.1 150.8,140.9 142.7,152.4 134.5,170.4 126.3,186.0 118.2,211.2"/>
+<polyline class="c-hill line" points="118.2,158.8 126.3,139.8 134.5,127.2 142.7,110.6 150.8,99.5 159.0,91.0 167.2,90.6 175.3,89.6 183.5,84.9 191.7,80.7 199.8,78.2 208.0,75.5 216.2,75.4 224.3,73.9 232.5,73.9 240.7,73.9 248.8,73.9 257.0,69.3 265.2,67.8 273.3,67.5 281.5,67.5 289.7,67.4 297.8,66.7 306.0,66.7 314.2,66.7 322.3,66.7 330.5,66.4 338.7,66.4 346.8,66.4 355.0,66.4 363.2,64.8 371.3,64.8 379.5,64.8 387.7,64.8 395.8,64.0 404.0,64.0 412.2,63.1 420.3,62.6 428.5,62.6 436.7,62.6 444.8,62.6 453.0,62.6 461.2,62.6 469.3,62.6 477.5,62.6 485.7,61.8 493.8,61.5 502.0,61.5 510.2,61.5 518.3,61.5 526.5,61.5 534.7,61.5 542.8,61.5 551.0,61.5 559.2,60.3 567.3,60.3 575.5,60.3 583.7,60.3 591.8,60.2 600.0,60.2"/>
+<text class="t-val c-hill-t" x="608" y="64.2">0.276</text>
+<polygon class="c-ga band" points="118.2,109.7 126.3,85.4 134.5,81.1 142.7,79.0 150.8,68.5 159.0,67.0 167.2,62.5 175.3,55.6 183.5,52.5 191.7,53.4 199.8,49.6 208.0,50.4 216.2,52.1 224.3,51.1 232.5,49.4 240.7,45.7 248.8,45.3 257.0,41.3 265.2,41.5 273.3,37.3 281.5,37.4 289.7,37.5 297.8,37.0 306.0,35.5 314.2,36.0 322.3,36.0 330.5,35.9 338.7,35.9 346.8,35.2 355.0,35.2 363.2,35.2 371.3,35.2 379.5,34.4 387.7,33.3 395.8,33.3 404.0,32.8 412.2,32.8 420.3,32.3 428.5,30.7 436.7,30.0 444.8,30.1 453.0,30.1 461.2,29.5 469.3,29.5 477.5,29.5 485.7,29.0 493.8,28.9 502.0,28.8 510.2,28.8 518.3,28.7 526.5,28.3 534.7,28.3 542.8,28.3 551.0,28.3 559.2,28.3 567.3,28.3 575.5,28.3 583.7,28.3 591.8,28.3 600.0,28.3 600.0,41.2 591.8,41.2 583.7,41.2 575.5,41.2 567.3,41.2 559.2,41.2 551.0,41.2 542.8,41.2 534.7,41.2 526.5,41.2 518.3,41.6 510.2,41.7 502.0,41.7 493.8,41.9 485.7,42.1 477.5,43.6 469.3,43.6 461.2,43.6 453.0,44.1 444.8,44.3 436.7,44.9 428.5,45.7 420.3,47.2 412.2,48.5 404.0,48.7 395.8,50.1 387.7,50.5 379.5,53.1 371.3,54.7 363.2,55.2 355.0,56.2 346.8,56.2 338.7,61.2 330.5,62.2 322.3,66.0 314.2,70.6 306.0,76.5 297.8,80.1 289.7,80.4 281.5,82.5 273.3,86.2 265.2,86.3 257.0,90.0 248.8,90.0 240.7,93.1 232.5,94.7 224.3,95.6 216.2,100.8 208.0,110.5 199.8,114.6 191.7,116.2 183.5,119.6 175.3,122.4 167.2,131.5 159.0,135.1 150.8,150.5 142.7,158.2 134.5,178.1 126.3,183.4 118.2,190.5"/>
+<polyline class="c-ga line" points="118.2,150.1 126.3,134.4 134.5,129.6 142.7,118.6 150.8,109.5 159.0,101.0 167.2,97.0 175.3,89.0 183.5,86.1 191.7,84.8 199.8,82.1 208.0,80.4 216.2,76.5 224.3,73.4 232.5,72.1 240.7,69.4 248.8,67.6 257.0,65.6 265.2,63.9 273.3,61.8 281.5,59.9 289.7,59.0 297.8,58.6 306.0,56.0 314.2,53.3 322.3,51.0 330.5,49.1 338.7,48.6 346.8,45.7 355.0,45.7 363.2,45.2 371.3,44.9 379.5,43.8 387.7,41.9 395.8,41.7 404.0,40.8 412.2,40.6 420.3,39.8 428.5,38.2 436.7,37.5 444.8,37.2 453.0,37.1 461.2,36.6 469.3,36.5 477.5,36.5 485.7,35.6 493.8,35.4 502.0,35.3 510.2,35.3 518.3,35.1 526.5,34.7 534.7,34.7 542.8,34.7 551.0,34.7 559.2,34.7 567.3,34.7 575.5,34.7 583.7,34.7 591.8,34.7 600.0,34.7"/>
+<text class="t-val c-ga-t" x="608" y="38.7">0.319</text>
+      </svg>
+    </div>
+    <figcaption>Best speed found so far against gaits tried. Lines are the mean of 5 runs; shaded bands are ±1 standard deviation.</figcaption>
+  </figure>
+
+  <div class="table-wrap wide">
+    <table>
+      <thead>
+        <tr><th>Method</th><th class="num">Best after 960 gaits (mean ± sd)</th><th class="num">Best single run</th></tr>
+      </thead>
+      <tbody>
+        <tr><td class="model">Genetic algorithm</td><td class="num up">0.319 ± 0.011 m/s</td><td class="num">0.336 m/s</td></tr>
+        <tr><td class="model">Hill climber</td><td class="num">0.276 ± 0.086 m/s</td><td class="num">0.339 m/s</td></tr>
+        <tr><td class="model">Random search</td><td class="num">0.219 ± 0.029 m/s</td><td class="num">0.243 m/s</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="col">
+    <p>Every run passed <code>walk.py</code> within its first 64 gaits. The hill climber climbed fastest early, but one of its 5 runs got stuck on a local peak at 0.106 m/s, which is where its huge spread comes from. The genetic algorithm ended highest and almost every run landed in the same place.</p>
+
+    <h3>Re-test before you believe a score</h3>
+    <p>Each score in the search is one noisy trial. So I re-ran every run's winner on 16 fresh robots. The single-trial bests of 0.336 and 0.339 m/s came out lower. The fastest gait that held up with no falls came from the hill climber: <strong>0.309 m/s</strong> (sd 0.003 over 16 robots), 4.00 m in 14 s.</p>
+    <p>The search pushed the cycle time to the lowest value I allowed (0.45 s, down from 0.757 s) and lengthened the stride. In other words: take bigger steps, much more often.</p>
+  </div>
+
+  <figure class="img wide">
+    <img src="media/stride.png" alt="Six frames over one 0.45 second stride of the fastest gait" loading="lazy">
+    <figcaption><span class="spec">One stride · 0.45 s · a frame every 0.075 s</span>Each foot swings once while the other carries the body.</figcaption>
+  </figure>
+
+  <figure class="wide">
+    <div class="chart">
+      <svg viewBox="0 0 660 168" role="img" aria-label="Walking speed on flat ground. walk.py 0.041 m/s, residual RL policy 0.123 m/s, optimized gait 0.309 m/s.">
+        <!-- bars start at x=150; 0.35 m/s = 440px -->
+        <line class="grid" x1="275.7" y1="8" x2="275.7" y2="134"/>
+        <line class="grid" x1="401.4" y1="8" x2="401.4" y2="134"/>
+        <line class="grid" x1="527.1" y1="8" x2="527.1" y2="134"/>
+        <line class="axis" x1="150" y1="8" x2="150" y2="134"/>
+        <text class="t-label" x="0" y="33">walk.py</text>
+        <rect class="b-before" x="150" y="16" width="51.5" height="24" rx="2"/>
+        <text class="t-val-muted" x="209.5" y="33">0.041</text>
+        <text class="t-label" x="0" y="73">RL policy</text>
+        <rect class="b-before" x="150" y="56" width="154.6" height="24" rx="2"/>
+        <text class="t-val-muted" x="312.6" y="73">0.123</text>
+        <text class="t-label" x="0" y="113">Optimized gait</text>
+        <rect class="b-after" x="150" y="96" width="388.5" height="24" rx="2"/>
+        <text class="t-val" x="546.5" y="113">0.309 m/s</text>
+        <text class="t-tick" x="150" y="154" text-anchor="middle">0</text>
+        <text class="t-tick" x="275.7" y="154" text-anchor="middle">0.1</text>
+        <text class="t-tick" x="401.4" y="154" text-anchor="middle">0.2</text>
+        <text class="t-tick" x="527.1" y="154" text-anchor="middle">0.3</text>
+      </svg>
+    </div>
+    <figcaption>Forward speed on a flat floor, mean of 16 simulated robots. None of them fell in any of the three.</figcaption>
+  </figure>
+
+  <div class="col">
+    <h2>What the speed cost</h2>
+    <p>I only scored the search on a flat floor, so I tested the winner everywhere else. The RL policy had trained with pushes and randomized physics; the optimized gait had not.</p>
+  </div>
+
+  <div class="table-wrap wide">
+    <table>
+      <thead>
+        <tr><th>Environment</th><th>Setup</th><th class="num">Optimized: speed</th><th class="num">Optimized: fell</th><th class="num">RL policy: fell</th></tr>
+      </thead>
+      <tbody>
+        <tr><td class="model">Flat floor</td><td>reference</td><td class="num">0.309 m/s</td><td class="num">0/16</td><td class="num">0/16</td></tr>
+        <tr><td class="model">Random pushes</td><td>0.15 m/s kick every 3 s</td><td class="num">0.302 m/s</td><td class="num down">7/16</td><td class="num">0/16</td></tr>
+        <tr><td class="model">Head wind</td><td>0.5 N against walking</td><td class="num">0.256 m/s</td><td class="num">2/16</td><td class="num">0/16</td></tr>
+        <tr><td class="model">Side wind</td><td>0.5 N on the torso</td><td class="num">0.266 m/s</td><td class="num down">12/16</td><td class="num">0/16</td></tr>
+        <tr><td class="model">Blocks</td><td>random 4 to 8 mm obstacles</td><td class="num">0.288 m/s</td><td class="num down">14/16</td><td class="num">1/16</td></tr>
+        <tr><td class="model">Rough floor</td><td>bumps up to 4 mm</td><td class="num">0.154 m/s</td><td class="num down">15/16</td><td class="num">0/16</td></tr>
+        <tr><td class="model">Ice</td><td>friction 0.25 / 0.2</td><td class="num">0.081 m/s</td><td class="num">0/16</td><td class="num">0/16</td></tr>
+        <tr><td class="model">6% uphill</td><td>pyramid terrain</td><td class="num">n/a</td><td class="num down">16/16</td><td class="num">0/16</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="pair-wrap wide">
+    <div class="pair">
+      <figure class="clip">
+        <video src="media/blocks.mp4" autoplay muted loop playsinline controls preload="metadata" aria-label="Optimized gait tripping over small blocks"></video>
+        <figcaption><span class="spec">Optimized · 4 to 8 mm blocks · <span class="no">14 of 16 fell</span></span>Fast steps, no time to recover from a trip.</figcaption>
+      </figure>
+      <figure class="clip">
+        <video src="media/push.mp4" autoplay muted loop playsinline controls preload="metadata" aria-label="Optimized gait being pushed every 3 seconds"></video>
+        <figcaption><span class="spec">Optimized · pushes every 3 s · <span class="no">7 of 16 fell</span></span>About half survive the kicks.</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <div class="col">
+    <h3>Energy</h3>
+    <p>I also ran the genetic algorithm with a score of speed minus 0.01 x mechanical power (in watts). It found a gait that uses <strong>18% less power</strong> (9.8 W against 12.0 W) and has a 13% lower cost of transport, for 6% less speed (0.290 against 0.307 m/s). It saves energy by barely lifting its feet: 2.6 mm of lift against 15.4 mm.</p>
+
+    <h3>Turning</h3>
+    <p>Making the right stride 1.2x longer and the left 0.8x shorter turned the energy-efficient gait 59° in 12 s with no falls. The fastest gait fell with every split I tried, from 0.1 to 0.4.</p>
+  </div>
+
+  <div class="pair-wrap wide">
+    <div class="pair">
+      <figure class="clip">
+        <video src="media/efficient.mp4" autoplay muted loop playsinline controls preload="metadata" aria-label="Energy-efficient gait shuffling forward with low foot lift"></video>
+        <figcaption><span class="spec">Speed-and-energy gait · 0.285 m/s · <span class="ok">0 of 16 fell</span></span>A low, shuffling step.</figcaption>
+      </figure>
+      <figure class="clip">
+        <video src="media/turn.mp4" autoplay muted loop playsinline controls preload="metadata" aria-label="Top view of the efficient gait turning with unequal strides"></video>
+        <figcaption><span class="spec">Unequal strides · top view · <span class="ok">0 of 16 fell</span></span>59° of turn in 12 s.</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <div class="col">
+    <h3>A broken servo</h3>
+    <p>To simulate a dead servo I froze one joint at its standing angle. A frozen hip roll still walked at about 0.22 m/s. A frozen hip pitch, knee or ankle made all 16 robots fall. Re-running the hill climber with the right hip pitch frozen found a limping gait at 0.240 m/s with no falls, in 1 of its 5 runs.</p>
+  </div>
+
+  <div class="pair-wrap wide">
+    <div class="pair">
+      <figure class="clip">
+        <video src="media/damaged.mp4" autoplay muted loop playsinline controls preload="metadata" aria-label="Fastest gait with the right hip pitch servo frozen, falling over"></video>
+        <figcaption><span class="spec">Right hip pitch frozen · fastest gait · <span class="no">16 of 16 fell</span></span>The gait depends on every pitch joint.</figcaption>
+      </figure>
+      <figure class="clip">
+        <video src="media/damaged_retuned.mp4" autoplay muted loop playsinline controls preload="metadata" aria-label="Re-tuned gait limping forward with the right hip pitch frozen"></video>
+        <figcaption><span class="spec">Same damage · re-tuned gait · 0.240 m/s · <span class="ok">0 of 16 fell</span></span>The search found a limp that works.</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <div class="col">
+    <h3>The servos may not keep up</h3>
+    <p>On a flat floor the fastest gait peaks at 2.06 N m, well under the 3 N m cap. But its joints swing at up to 332 °/s, while commands are capped at 245 °/s, so the real HTD-35H servos may lag behind. I expect the real robot to be slower than the simulation says.</p>
+  </div>
+
+  <figure class="img wide">
+    <img src="media/motors.png" alt="Servo angle, speed and torque for all eight joints over two seconds of the fastest gait" loading="lazy">
+    <figcaption>Servo angle, speed and torque over 2 s of the fastest gait. Solid lines are measured in simulation; dotted lines are commanded.</figcaption>
+  </figure>
+
+  <div class="col">
+    <h2>What I learned</h2>
+    <p><strong>Validate the simulator before trusting what it learns.</strong> One contact setting turned a working gait into a backwards one, and a box foot hid how unstable the real foot is. Both would have been baked into anything trained on top.</p>
+    <ul>
+      <li><strong>Start from a gait that works.</strong> Residual RL on <code>walk.py</code> tripled the speed in 45 minutes and never produced a motion I would be scared to run on hardware.</li>
+      <li><strong>Parallel simulation changes which algorithms are practical.</strong> At 320 gaits per physics step, a population method like a GA costs almost nothing, and it was both the fastest and the most consistent.</li>
+      <li><strong>Re-test the winner.</strong> The best single scores were partly luck. The number worth reporting is the one that holds up on 16 fresh robots.</li>
+      <li><strong>You get what you score.</strong> I scored only flat-floor speed, and got a gait that is fast on flat floors and falls over almost everywhere else.</li>
+    </ul>
+
+    <h2>Limitations and next steps</h2>
+    <ul>
+      <li>Everything here is simulated. None of the optimized gaits has run on the real robot yet.</li>
+      <li>The model's masses are estimates from part volumes, not weighed parts, and the joints exceed the servos' rated speed.</li>
+      <li>5 runs per method is enough to see the GA's consistency, but small differences could still be luck.</li>
+      <li>Next: cap joint speed at the servo limit, score the search on pushes, slopes and wind as well, add an IMU, and test the winners on the real Waddles.</li>
+    </ul>
+  </div>
+
+  <footer class="foot">
+    <p>Simulated in <a href="https://developer.nvidia.com/isaac/sim" target="_blank" rel="noopener">NVIDIA Isaac Sim</a> 6.2 with <a href="https://github.com/isaac-sim/IsaacLab" target="_blank" rel="noopener">Isaac Lab</a> 3.0 on one RTX 4070 SUPER. RL with RSL-RL PPO. Waddles was built with Yicheng Ying for MECE 4611 Robotics Studio at Columbia University. All clips are real time. I used Claude to help write the simulation and analysis scripts and draft parts of this post.</p>
+  </footer>
+</main>
+
+</body>
+</html>
